@@ -1,1 +1,1 @@
-"""HTTP endpoint modulleri."""
+"""API rotaları."""

@@ -1,105 +1,64 @@
-"""Kayıt, giriş ve hesap silme rotaları — kimlik doğrulamanın giriş kapısı."""
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+"""Kayıt, giriş ve hesap silme rotaları."""
+
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.bagimliliklar import mevcut_kullanici
-from app.guvenlik import parola_ozeti, parola_dogrula, token_uret
-from app.modeller import KayitGirdisi, KullaniciCiktisi, TokenCiktisi
+from app.guvenlik import sifre_dogrula, sifre_ozetle, token_uret
+from app.hiz_siniri import hiz_sinirlayici
+from app.modeller import Kullanici, KullaniciKayit, Token
 from app.orm_modeller import KullaniciDB
 from app.veritabani import get_db
 
 router = APIRouter(prefix="/auth", tags=["Kimlik"])
 
 
-class GirisHiziSiniri:
-    """Tek süreçli geliştirme kurulumu için anahtar bazlı kayan pencere."""
-
-    def __init__(self, limit: int = 5, pencere_saniye: int = 900):
-        from collections import OrderedDict, deque
-        from threading import Lock
-        self.limit = limit
-        self.pencere_saniye = pencere_saniye
-        self._denemeler = OrderedDict()
-        self._deque = deque
-        self._anahtar_siniri = 10000
-        self._lock = Lock()
-
-    def kontrol_et(self, anahtar: str) -> None:
-        import time
-        with self._lock:
-            denemeler = self._denemeler.get(anahtar)
-            if denemeler is None:
-                return
-            while denemeler and denemeler[0] <= time.monotonic() - self.pencere_saniye:
-                denemeler.popleft()
-            if not denemeler:
-                self._denemeler.pop(anahtar, None)
-                return
-            if len(denemeler) >= self.limit:
-                kalan = max(1, int(self.pencere_saniye - (time.monotonic() - denemeler[0])))
-                raise HTTPException(status_code=429, detail="Cok fazla giris denemesi. Daha sonra tekrar deneyin.",
-                                    headers={"Retry-After": str(kalan)})
-
-    def basarisiz(self, anahtar: str) -> None:
-        import time
-        with self._lock:
-            if anahtar not in self._denemeler:
-                while len(self._denemeler) >= self._anahtar_siniri:
-                    self._denemeler.popitem(last=False)
-                self._denemeler[anahtar] = self._deque()
-            self._denemeler[anahtar].append(time.monotonic())
-            self._denemeler.move_to_end(anahtar)
-
-    def basarili(self, anahtar: str) -> None:
-        with self._lock:
-            self._denemeler.pop(anahtar, None)
-
-    def sifirla(self) -> None:
-        with self._lock:
-            self._denemeler.clear()
+@router.post("/kayit", response_model=Kullanici, status_code=201)
+def auth_kayit(veri: KullaniciKayit, db: Session = Depends(get_db)):
+    """Yeni kullanıcı ekler; rol istekten alınmaz, her zaman 'kullanici' olur."""
+    kullanici = KullaniciDB(
+        kullanici_adi=veri.kullanici_adi,
+        sifre_ozeti=sifre_ozetle(veri.sifre),
+        rol="kullanici",
+    )
+    db.add(kullanici)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Bu kullanıcı adı zaten kayıtlı",
+        ) from None
+    return kullanici
 
 
-# IP+kullanıcı adı başına 5 deneme; ayrıca IP başına 20 deneme (farklı kullanıcı adlarıyla denemeyi engeller).
-giris_hizi_siniri = GirisHiziSiniri()
-ip_hizi_siniri = GirisHiziSiniri(limit=20)
+@router.post("/token", response_model=Token, dependencies=[Depends(hiz_sinirlayici)])
+def auth_token(
+    form_verisi: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(get_db),
+) -> Token:
+    """Form-encoded kullanıcı adı ve şifreyi doğrulayıp JWT döner."""
+    stmt = select(KullaniciDB).where(KullaniciDB.kullanici_adi == form_verisi.username)
+    kullanici = db.execute(stmt).scalar_one_or_none()
+    if kullanici is None or not sifre_dogrula(form_verisi.password, kullanici.sifre_ozeti):
+        # Kullanıcı adının var olup olmadığı belli olmasın diye tek mesaj döner.
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Kullanıcı adı ya da şifre hatalı",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return Token(access_token=token_uret(kullanici))
 
 
-@router.post("/kayit", response_model=KullaniciCiktisi, status_code=status.HTTP_201_CREATED)
-def kayit(data: KayitGirdisi, db: Session = Depends(get_db)):
-    exists = db.scalar(select(KullaniciDB.id).where(KullaniciDB.kullanici_adi == data.kullanici_adi))
-    if exists:
-        raise HTTPException(status_code=409, detail="Kullanici adi kullaniliyor")
-    user = KullaniciDB(kullanici_adi=data.kullanici_adi, sifre_ozeti=parola_ozeti(data.sifre), rol="kullanici")
-    db.add(user)
-    db.commit()
-    db.refresh(user)
-    return user
-
-
-@router.post("/token", response_model=TokenCiktisi)
-def token(request: Request, form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    ip = request.client.host if request.client else "bilinmeyen"
-    ip_anahtari = f"ip:{ip}"
-    anahtar = f"{ip}:{form.username.strip().casefold()}"
-    ip_hizi_siniri.kontrol_et(ip_anahtari)
-    giris_hizi_siniri.kontrol_et(anahtar)
-    user = db.scalar(select(KullaniciDB).where(KullaniciDB.kullanici_adi == form.username))
-    if user is None or not parola_dogrula(form.password, user.sifre_ozeti):
-        giris_hizi_siniri.basarisiz(anahtar)
-        ip_hizi_siniri.basarisiz(ip_anahtari)
-        raise HTTPException(status_code=401, detail="Kullanici adi veya sifre hatali",
-                            headers={"WWW-Authenticate": "Bearer"})
-    giris_hizi_siniri.basarili(anahtar)
-    return {"access_token": token_uret(str(user.id), user.rol), "token_type": "bearer"}
-
-
-@router.delete("/ben", status_code=status.HTTP_204_NO_CONTENT)
-def hesabimi_sil(kullanici: KullaniciDB = Depends(mevcut_kullanici), db: Session = Depends(get_db)):
-    """Oturumdaki kullanıcıyı ve bağlı kişisel kayıtların tamamını (hesap, işlem,
-    kategori, bütçe, tekrar planı) siler. Bağlı satırlar ORM cascade ve
-    veritabanı ON DELETE CASCADE kurallarıyla temizlenir."""
+@router.delete("/ben", status_code=204)
+def hesabimi_sil(
+    kullanici: KullaniciDB = Depends(mevcut_kullanici),
+    db: Session = Depends(get_db),
+) -> None:
+    """Kullanıcıyı ve ona bağlı bütün kayıtları (ON DELETE CASCADE) siler."""
     db.delete(kullanici)
     db.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)

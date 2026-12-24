@@ -18,17 +18,18 @@ class Ayarlar(BaseSettings):
     database_url: str = "sqlite:///./butce.db"
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
+    hiz_siniri_max_deneme: int = 5
+    hiz_siniri_pencere_saniye: int = 60
 
     @field_validator("secret_key")
     @classmethod
-    def yer_tutucu_anahtari_reddet(cls, value: str) -> str:
-        if value.lower().startswith(YER_TUTUCU_ONEKLERI):
+    def yer_tutucu_anahtari_reddet(cls, deger: str) -> str:
+        if deger.lower().startswith(YER_TUTUCU_ONEKLERI):
             raise ValueError("SECRET_KEY örnek değerde bırakılamaz; rastgele bir değer üretin")
-        return value
+        return deger
 
 
 @lru_cache
 def get_ayarlar() -> Ayarlar:
-    """`Ayarlar`ı BİR KEZ oluşturup önbellekte tutar (her çağrıda `.env`
-    dosyasını yeniden OKUMAZ)."""
+    """`Ayarlar`ı bir kez oluşturup önbellekte tutar."""
     return Ayarlar()

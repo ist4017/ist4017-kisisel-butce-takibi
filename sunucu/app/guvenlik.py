@@ -1,33 +1,41 @@
-"""bcrypt parola ozeti ve imzali JWT yardimcilari."""
+"""Şifre özetleme (bcrypt) ve JWT üretme/doğrulama yardımcıları."""
+
 from datetime import datetime, timedelta, timezone
-from hashlib import sha256
 
 import bcrypt
 import jwt
 
 from app.ayarlar import get_ayarlar
+from app.orm_modeller import KullaniciDB
 
 
-def parola_ozeti(parola: str) -> str:
-    # bcrypt yalnizca ilk 72 bayti kabul eder; SHA-256 on ozeti UTF-8 uzunlugunu sinirlar.
-    return bcrypt.hashpw(sha256(parola.encode("utf-8")).digest(), bcrypt.gensalt()).decode("utf-8")
+def sifre_ozetle(sifre: str) -> str:
+    """Şifreyi bcrypt ile özetler. Tuz otomatik üretilir ve özetin içinde saklanır."""
+    return bcrypt.hashpw(sifre.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
-def parola_dogrula(parola: str, ozet: str) -> bool:
+def sifre_dogrula(sifre: str, ozet: str) -> bool:
+    """Girilen şifreyi özetteki tuzla yeniden özetleyip karşılaştırır."""
     try:
-        return bcrypt.checkpw(sha256(parola.encode("utf-8")).digest(), ozet.encode("utf-8"))
-    except (ValueError, TypeError):
+        return bcrypt.checkpw(sifre.encode("utf-8"), ozet.encode("utf-8"))
+    except ValueError:
+        # bcrypt 5.x, 72 bayttan uzun şifrede ValueError fırlatır; böyle bir şifre kayıtlı olamaz.
         return False
 
 
-def token_uret(subject: str, rol: str) -> str:
+def token_uret(kullanici: KullaniciDB) -> str:
+    """Kullanıcının kimliğini (sub) ve rolünü taşıyan, süreli (exp) bir JWT üretir."""
     ayarlar = get_ayarlar()
-    now = datetime.now(timezone.utc)
-    claims = {"sub": subject, "rol": rol,
-              "exp": now + timedelta(minutes=ayarlar.access_token_expire_minutes)}
-    return jwt.encode(claims, ayarlar.secret_key, algorithm=ayarlar.algorithm)
+    simdi = datetime.now(timezone.utc)
+    payload = {
+        "sub": str(kullanici.id),
+        "rol": kullanici.rol,
+        "exp": simdi + timedelta(minutes=ayarlar.access_token_expire_minutes),
+    }
+    return jwt.encode(payload, ayarlar.secret_key, algorithm=ayarlar.algorithm)
 
 
 def token_dogrula(token: str) -> dict:
+    """İmzayı ve süreyi doğrular; geçersizse jwt.InvalidTokenError fırlatır."""
     ayarlar = get_ayarlar()
     return jwt.decode(token, ayarlar.secret_key, algorithms=[ayarlar.algorithm])

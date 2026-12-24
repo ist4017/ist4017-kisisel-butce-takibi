@@ -1,34 +1,43 @@
-"""FastAPI uygulama giris noktasi."""
+"""Uygulama giriş noktası: FastAPI nesnesini oluşturur, router'ları bağlar."""
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app import orm_modeller  # noqa: F401 - metadata kaydi
-from app.rotalar import auth, butceler, hesaplar, islemler, kategoriler, raporlar, yonetim, yinelenen
+from app import orm_modeller  # noqa: F401  (ORM modellerinin Base'e kaydı için)
+from app.guvenlik_basliklari import GuvenlikBasliklariMiddleware
+from app.rotalar import auth, butceler, hesaplar, islemler, kategoriler, raporlar, yinelenen, yonetim
 from app.veritabani import Base, engine
 
-Base.metadata.create_all(bind=engine)
+app = FastAPI(
+    title="Kişisel Bütçe Takibi API",
+    version="1.0.0",
+    description="Kullanıcıya özel hesap, işlem ve aylık bütçe API'si",
+)
 
-app = FastAPI(title="Kisisel Butce Takibi", version="1.0.0",
-              description="Kullaniciya ozel hesap, islem ve aylik butce API'si")
+# Tablolar yoksa oluşturulur; var olan bir tablo güncellenmez.
+Base.metadata.create_all(engine)
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["X-Toplam-Kayit"],
+)
+# Son eklenen middleware en dıştadır; başlıklar CORS cevaplarına da eklenir.
+app.add_middleware(GuvenlikBasliklariMiddleware)
 
-@app.middleware("http")
-async def guvenlik_basliklari(request, call_next):
-    response = await call_next(request)
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-    return response
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-                   allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
-                   expose_headers=["X-Toplam-Kayit"])
-
-for router in (auth.router, hesaplar.router, kategoriler.router, islemler.router,
-               butceler.router, raporlar.router, yonetim.router, yinelenen.router):
-    app.include_router(router)
+app.include_router(auth.router)
+app.include_router(hesaplar.router)
+app.include_router(kategoriler.router)
+app.include_router(islemler.router)
+app.include_router(butceler.router)
+app.include_router(raporlar.router)
+app.include_router(yonetim.router)
+app.include_router(yinelenen.router)
 
 
 @app.get("/saglik", tags=["Sistem"])
-def saglik():
+def saglik() -> dict[str, str]:
     return {"durum": "calisiyor"}
