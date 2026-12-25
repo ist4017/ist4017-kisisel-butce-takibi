@@ -1,7 +1,7 @@
-// Genel amaçlı, tiplenmiş fetch sarmalayıcıları. API hata yanıtları burada
-// tek bir yerde dönüştürülür ve oturum süresi dolarsa bildirim gönderilir.
-export const TABAN_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
+// Bütün istekler bu dosyadan geçer: adres, token başlığı ve hata çevirisi tek yerdedir.
+export const TABAN_URL = import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8000';
 
+// Sunucu 4xx/5xx döndüğünde fırlatılır; detail, cevaptaki "detail" alanıdır.
 export class ApiHatasi extends Error {
   status: number;
   detail: unknown;
@@ -14,101 +14,73 @@ export class ApiHatasi extends Error {
   }
 }
 
-type UnauthorizedHandler = () => void;
-let unauthorizedHandler: UnauthorizedHandler | null = null;
+// Token'ın süresi dolunca (401) ne yapılacağını OturumProvider buraya bildirir.
+let oturumBitinceCalistir: (() => void) | null = null;
 
-export function setUnauthorizedHandler(handler: UnauthorizedHandler): () => void {
-  unauthorizedHandler = handler;
-  return () => { if (unauthorizedHandler === handler) unauthorizedHandler = null; };
-}
-
-export function handleUnauthorizedResponse(response: Response, authenticated: boolean): void {
-  if (authenticated && response.status === 401) unauthorizedHandler?.();
+export function oturumBitisiniDinle(islev: () => void): () => void {
+  oturumBitinceCalistir = islev;
+  return () => {
+    oturumBitinceCalistir = null;
+  };
 }
 
 interface IstekSecenekleri {
-  signal?: AbortSignal;
-  // Token her çağrıda açıkça verilir; modül düzeyinde saklanmaz.
   token?: string | null;
+  signal?: AbortSignal;
 }
 
-function yetkiBasligi(token?: string | null): Record<string, string> {
-  return token ? { Authorization: `Bearer ${token}` } : {};
-}
-
-async function cevabiIsle<T>(response: Response, authenticated = false): Promise<T> {
-  if (!response.ok) {
-    handleUnauthorizedResponse(response, authenticated);
-    // response.ok false olsa da bu bir AĞ hatası DEĞİLDİR — sunucu bir
-    // cevap ÜRETMİŞTİR (401/403/404/409/422 vb.); gövdeyi hata detayı olarak okur.
-    const detail = await response.json().catch(() => null);
-    throw new ApiHatasi(response.status, detail);
+export async function istekGonder(
+  yol: string,
+  { token, headers, ...secenekler }: RequestInit & IstekSecenekleri = {},
+): Promise<Response> {
+  const basliklar = new Headers(headers);
+  if (token) basliklar.set('Authorization', `Bearer ${token}`);
+  const cevap = await fetch(`${TABAN_URL}${yol}`, { ...secenekler, headers: basliklar });
+  if (!cevap.ok) {
+    if (cevap.status === 401 && token) oturumBitinceCalistir?.();
+    const govde = await cevap.json().catch(() => null);
+    throw new ApiHatasi(cevap.status, govde?.detail);
   }
-  if (response.status === 204) {
-    // 204 No Content: gövde YOKTUR, response.json() çağırmak hata verir.
-    return undefined as T;
-  }
-  return (await response.json()) as T;
+  return cevap;
 }
 
-export async function apiGet<T>(
-  yol: string,
-  { signal, token }: IstekSecenekleri = {},
-): Promise<T> {
-  const response = await fetch(`${TABAN_URL}${yol}`, {
-    signal,
-    headers: yetkiBasligi(token),
-  });
-  return cevabiIsle<T>(response, Boolean(token));
-}
-export async function apiPost<TIn, TOut>(
-  yol: string,
-  govde: TIn,
-  { signal, token }: IstekSecenekleri = {},
-): Promise<TOut> {
-  const response = await fetch(`${TABAN_URL}${yol}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...yetkiBasligi(token) },
-    body: JSON.stringify(govde),
-    signal,
-  });
-  return cevabiIsle<TOut>(response, Boolean(token));
-}
-export async function apiPatch<TIn, TOut>(
-  yol: string,
-  govde: TIn,
-  { signal, token }: IstekSecenekleri = {},
-): Promise<TOut> {
-  const response = await fetch(`${TABAN_URL}${yol}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json', ...yetkiBasligi(token) },
-    body: JSON.stringify(govde),
-    signal,
-  });
-  return cevabiIsle<TOut>(response, Boolean(token));
+export async function apiGet<T>(yol: string, secenekler: IstekSecenekleri = {}): Promise<T> {
+  const cevap = await istekGonder(yol, secenekler);
+  return (await cevap.json()) as T;
 }
 
-export async function apiPut<TIn, TOut>(
+async function jsonGonder<TIn, TOut>(
+  method: 'POST' | 'PUT',
   yol: string,
   govde: TIn,
-  { signal, token }: IstekSecenekleri = {},
+  secenekler: IstekSecenekleri,
 ): Promise<TOut> {
-  const response = await fetch(`${TABAN_URL}${yol}`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json', ...yetkiBasligi(token) },
+  const cevap = await istekGonder(yol, {
+    ...secenekler,
+    method,
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(govde),
-    signal,
   });
-  return cevabiIsle<TOut>(response, Boolean(token));
+  return (await cevap.json()) as TOut;
 }
-export async function apiDelete(
+
+export function apiPost<TIn, TOut>(
   yol: string,
-  { signal, token }: IstekSecenekleri = {},
-): Promise<void> {
-  const response = await fetch(`${TABAN_URL}${yol}`, {
-    method: 'DELETE',
-    signal,
-    headers: yetkiBasligi(token),
-  });
-  await cevabiIsle<void>(response, Boolean(token));
+  govde: TIn,
+  secenekler: IstekSecenekleri = {},
+): Promise<TOut> {
+  return jsonGonder('POST', yol, govde, secenekler);
+}
+
+export function apiPut<TIn, TOut>(
+  yol: string,
+  govde: TIn,
+  secenekler: IstekSecenekleri = {},
+): Promise<TOut> {
+  return jsonGonder('PUT', yol, govde, secenekler);
+}
+
+// Sunucu silme isteklerine 204 döner; okunacak bir gövde yoktur.
+export async function apiDelete(yol: string, secenekler: IstekSecenekleri = {}): Promise<void> {
+  await istekGonder(yol, { ...secenekler, method: 'DELETE' });
 }

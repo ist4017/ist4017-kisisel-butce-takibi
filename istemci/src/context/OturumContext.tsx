@@ -1,25 +1,27 @@
-import { createContext, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useEffect, useState, type ReactNode } from 'react';
 import type { Kullanici } from '../tipler.ts';
 import { girisYap as girisYapApi, kayitOl as kayitOlApi } from '../api/auth.ts';
+import { oturumBitisiniDinle } from '../api/istemci.ts';
 
 export interface OturumBaglami {
   kullanici: Kullanici | null;
   token: string | null;
   yukleniyor: boolean;
   girisYap: (kullaniciAdi: string, sifre: string) => Promise<void>;
-  kayitOl: (kullaniciAdi: string, eposta: string, sifre: string) => Promise<void>;
+  kayitOl: (kullaniciAdi: string, sifre: string) => Promise<void>;
   cikisYap: () => void;
 }
 
 export const OturumContext = createContext<OturumBaglami | null>(null);
-const TOKEN_KEY = 'butce-token';
-const USER_KEY = 'butce-kullanici';
 
-function jwtKullanici(token: string, kullaniciAdi: string): Kullanici {
-  const [, part] = token.split('.');
-  const normalized = part.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(part.length / 4) * 4, '=');
-  const claims = JSON.parse(atob(normalized)) as { sub: string; rol: Kullanici['rol'] };
-  return { id: Number(claims.sub), kullaniciAdi, rol: claims.rol };
+const TOKEN_ANAHTARI = 'butce-token';
+const KULLANICI_ANAHTARI = 'butce-kullanici';
+
+// JWT'nin orta parçasını (payload) okur. Bu bir doğrulama değildir: payload
+// şifreli değil yalnız kodludur, imzayı sunucu her istekte kendisi denetler.
+function jwtPayloadCoz(token: string): { sub: string; rol: Kullanici['rol'] } {
+  const payloadBolumu = token.split('.')[1];
+  return JSON.parse(atob(payloadBolumu.replaceAll('-', '+').replaceAll('_', '/')));
 }
 
 export function OturumProvider({ children }: { children: ReactNode }) {
@@ -27,47 +29,53 @@ export function OturumProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(null);
   const [yukleniyor, setYukleniyor] = useState(true);
 
+  // Sayfa yenilenince oturumu localStorage'dan geri yükler.
   useEffect(() => {
-    const savedToken = localStorage.getItem(TOKEN_KEY);
-    const savedUser = localStorage.getItem(USER_KEY);
-    if (savedToken && savedUser) {
+    const kayitliToken = localStorage.getItem(TOKEN_ANAHTARI);
+    const kayitliKullanici = localStorage.getItem(KULLANICI_ANAHTARI);
+    if (kayitliToken && kayitliKullanici) {
       try {
-        setToken(savedToken);
-        setKullanici(JSON.parse(savedUser) as Kullanici);
+        setKullanici(JSON.parse(kayitliKullanici) as Kullanici);
+        setToken(kayitliToken);
       } catch {
-        localStorage.removeItem(TOKEN_KEY);
-        localStorage.removeItem(USER_KEY);
+        cikisYap(); // kayıt bozulmuşsa uygulama çökmesin, yeniden giriş istensin
       }
     }
     setYukleniyor(false);
   }, []);
 
-  function save(newToken: string, user: Kullanici) {
-    setToken(newToken);
-    setKullanici(user);
-    localStorage.setItem(TOKEN_KEY, newToken);
-    localStorage.setItem(USER_KEY, JSON.stringify(user));
+  // Token geçersizleşince (401) çıkış yapılır; KorumaliRota /giris'e yönlendirir.
+  useEffect(() => oturumBitisiniDinle(cikisYap), []);
+
+  function oturumuKaydet(yeniToken: string, yeniKullanici: Kullanici) {
+    setToken(yeniToken);
+    setKullanici(yeniKullanici);
+    localStorage.setItem(TOKEN_ANAHTARI, yeniToken);
+    localStorage.setItem(KULLANICI_ANAHTARI, JSON.stringify(yeniKullanici));
   }
 
   async function girisYap(kullaniciAdi: string, sifre: string) {
-    const cevap = await girisYapApi(kullaniciAdi, sifre);
-    save(cevap.accessToken, jwtKullanici(cevap.accessToken, kullaniciAdi));
+    const yeniToken = await girisYapApi(kullaniciAdi, sifre);
+    const { sub, rol } = jwtPayloadCoz(yeniToken);
+    oturumuKaydet(yeniToken, { id: Number(sub), kullaniciAdi, rol });
   }
 
-  async function kayitOl(kullaniciAdi: string, _eposta: string, sifre: string) {
-    const user = await kayitOlApi({ kullaniciAdi, sifre });
-    const cevap = await girisYapApi(kullaniciAdi, sifre);
-    save(cevap.accessToken, user);
+  // Kayıttan sonra kullanıcı ayrıca giriş yapmak zorunda kalmaz.
+  async function kayitOl(kullaniciAdi: string, sifre: string) {
+    await kayitOlApi(kullaniciAdi, sifre);
+    await girisYap(kullaniciAdi, sifre);
   }
 
-  const cikisYap = useCallback(() => {
+  function cikisYap() {
     setToken(null);
     setKullanici(null);
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(USER_KEY);
-  }, []);
+    localStorage.removeItem(TOKEN_ANAHTARI);
+    localStorage.removeItem(KULLANICI_ANAHTARI);
+  }
 
-  return <OturumContext.Provider value={{ kullanici, token, yukleniyor, girisYap, kayitOl, cikisYap }}>
-    {children}
-  </OturumContext.Provider>;
+  return (
+    <OturumContext.Provider value={{ kullanici, token, yukleniyor, girisYap, kayitOl, cikisYap }}>
+      {children}
+    </OturumContext.Provider>
+  );
 }

@@ -1,34 +1,159 @@
-import { apiDelete, apiGet, apiPost, apiPut } from './istemci.ts';
-import type { AylikRapor, Butce, Hesap, Islem, IslemTuru, Kategori, YonetimOzeti, YinelenenIslem } from '../tipler.ts';
+// Sunucudaki rotalara karşılık gelen fonksiyonlar.
+import type {
+  AylikRapor,
+  Butce,
+  ButceGirdisi,
+  Hesap,
+  HesapGirdisi,
+  Islem,
+  IslemGirdisi,
+  Kategori,
+  KategoriGirdisi,
+  YinelenenIslem,
+  YinelenenIslemGirdisi,
+  YonetimOzeti,
+} from '../tipler.ts';
+import { apiDelete, apiGet, apiPost, apiPut, istekGonder } from './istemci.ts';
 
-export const hesaplariGetir = (token: string) => apiGet<Hesap[]>('/hesaplar', { token });
-export const hesapEkle = (token: string, data: { ad: string; tur: string; acilisKurus: number }) => apiPost<typeof data, Hesap>('/hesaplar', data, { token });
-export const hesapGuncelle = (token: string, id: number, data: { ad: string; tur: string; acilisKurus: number }) => apiPut<typeof data, Hesap>(`/hesaplar/${id}`, data, { token });
-export const hesapSil = (token: string, id: number) => apiDelete(`/hesaplar/${id}`, { token });
+type Token = string | null;
 
-export const kategorileriGetir = (token: string) => apiGet<Kategori[]>('/kategoriler', { token });
-export const kategoriEkle = (token: string, data: { ad: string; tur: IslemTuru }) => apiPost<typeof data, Kategori>('/kategoriler', data, { token });
+// --- Hesaplar ---
 
-export interface IslemFiltre { baslangic?: string; bitis?: string; hesapId?: number; kategoriId?: number; tur?: IslemTuru; sayfa?: number; boyut?: number }
-export function islemleriGetir(token: string, filters: IslemFiltre = {}) {
-  const query = new URLSearchParams();
-  for (const [key, value] of Object.entries(filters)) if (value !== undefined && value !== '') query.set(key, String(value));
-  return apiGet<Islem[]>(`/islemler${query.size ? `?${query.toString()}` : ''}`, { token });
+export function hesaplariGetir(token: Token, signal?: AbortSignal): Promise<Hesap[]> {
+  return apiGet('/hesaplar', { token, signal });
 }
-export const islemGetir = (token: string, id: number) => apiGet<Islem>(`/islemler/${id}`, { token });
-export const islemEkle = (token: string, data: Omit<Islem, 'id' | 'kategoriAdi' | 'tur' | 'hesapAdi'>) => apiPost<typeof data, Islem>('/islemler', data, { token });
-export const islemGuncelle = (token: string, id: number, data: Omit<Islem, 'id' | 'kategoriAdi' | 'tur' | 'hesapAdi'>) => apiPut<typeof data, Islem>(`/islemler/${id}`, data, { token });
-export const islemSil = (token: string, id: number) => apiDelete(`/islemler/${id}`, { token });
 
-export const butceleriGetir = (token: string, ay: string) => apiGet<Butce[]>(`/butceler?ay=${encodeURIComponent(ay)}`, { token });
-export const butceEkle = (token: string, data: { kategoriId: number; ay: string; sinirKurus: number }) => apiPost<typeof data, Butce>('/butceler', data, { token });
-export const aylikRaporGetir = (token: string, ay: string) => apiGet<AylikRapor>(`/raporlar/aylik?ay=${encodeURIComponent(ay)}`, { token });
-export const yonetimOzetiGetir = (token: string) => apiGet<YonetimOzeti>('/yonetim/ozet', { token });
-export const varsayilanKategorileriGetir = (token: string) => apiGet<Kategori[]>('/yonetim/kategoriler', { token });
-export const varsayilanKategoriEkle = (token: string, data: { ad: string; tur: IslemTuru }) => apiPost<typeof data, Kategori>('/yonetim/kategoriler', data, { token });
-export const varsayilanKategoriGuncelle = (token: string, id: number, data: { ad: string; tur: IslemTuru }) => apiPut<typeof data, Kategori>(`/yonetim/kategoriler/${id}`, data, { token });
+export function hesapEkle(token: Token, girdi: HesapGirdisi): Promise<Hesap> {
+  return apiPost('/hesaplar', girdi, { token });
+}
 
-export const yinelenenleriGetir = (token: string) => apiGet<YinelenenIslem[]>('/yinelenen', { token });
-export const yinelenenEkle = (token: string, data: { hesapId: number; kategoriId: number; tutarKurus: number; aciklama: string; gun: number; baslangicAyi: string }) => apiPost<typeof data, YinelenenIslem>('/yinelenen', data, { token });
-export const yinelenenleriUret = (token: string, ay: string) => apiPost<Record<string, never>, { ay: string; olusturulanIslemSayisi: number }>(`/yinelenen/uret?ay=${encodeURIComponent(ay)}`, {}, { token });
-export const yineleneniDurdur = (token: string, id: number) => apiDelete(`/yinelenen/${id}`, { token });
+export function hesapGuncelle(token: Token, id: number, girdi: HesapGirdisi): Promise<Hesap> {
+  return apiPut(`/hesaplar/${id}`, girdi, { token });
+}
+
+export function hesapSil(token: Token, id: number): Promise<void> {
+  return apiDelete(`/hesaplar/${id}`, { token });
+}
+
+// --- Kategoriler ---
+
+export function kategorileriGetir(token: Token, signal?: AbortSignal): Promise<Kategori[]> {
+  return apiGet('/kategoriler', { token, signal });
+}
+
+export function kategoriEkle(token: Token, girdi: KategoriGirdisi): Promise<Kategori> {
+  return apiPost('/kategoriler', girdi, { token });
+}
+
+// --- İşlemler ---
+
+export interface IslemSayfasi {
+  islemler: Islem[];
+  toplam: number;
+}
+
+// Toplam kayıt sayısı gövdede değil, X-Toplam-Kayit başlığında gelir.
+export async function islemleriGetir(
+  token: Token,
+  sorgu: URLSearchParams,
+  signal?: AbortSignal,
+): Promise<IslemSayfasi> {
+  const cevap = await istekGonder(`/islemler?${sorgu}`, { token, signal });
+  return {
+    islemler: (await cevap.json()) as Islem[],
+    toplam: Number(cevap.headers.get('X-Toplam-Kayit')),
+  };
+}
+
+export function islemGetir(token: Token, id: string, signal?: AbortSignal): Promise<Islem> {
+  return apiGet(`/islemler/${id}`, { token, signal });
+}
+
+export function islemEkle(token: Token, girdi: IslemGirdisi): Promise<Islem> {
+  return apiPost('/islemler', girdi, { token });
+}
+
+export function islemGuncelle(token: Token, id: number, girdi: IslemGirdisi): Promise<Islem> {
+  return apiPut(`/islemler/${id}`, girdi, { token });
+}
+
+export function islemSil(token: Token, id: number): Promise<void> {
+  return apiDelete(`/islemler/${id}`, { token });
+}
+
+export async function csvIndir(token: Token): Promise<Blob> {
+  const cevap = await istekGonder('/islemler/csv/disari-aktar', { token });
+  return cevap.blob();
+}
+
+export async function csvYukle(token: Token, dosya: File): Promise<number> {
+  const form = new FormData();
+  form.append('file', dosya);
+  const cevap = await istekGonder('/islemler/csv/ice-aktar', { token, method: 'POST', body: form });
+  const sonuc = (await cevap.json()) as { aktarilanIslemSayisi: number };
+  return sonuc.aktarilanIslemSayisi;
+}
+
+// --- Bütçeler ve rapor ---
+
+export function butceleriGetir(token: Token, ay: string, signal?: AbortSignal): Promise<Butce[]> {
+  return apiGet(`/butceler?ay=${ay}`, { token, signal });
+}
+
+export function butceEkle(token: Token, girdi: ButceGirdisi): Promise<Butce> {
+  return apiPost('/butceler', girdi, { token });
+}
+
+export function aylikRaporGetir(
+  token: Token,
+  ay: string,
+  signal?: AbortSignal,
+): Promise<AylikRapor> {
+  return apiGet(`/raporlar/aylik?ay=${ay}`, { token, signal });
+}
+
+// --- Yinelenen işlemler ---
+
+export function yinelenenleriGetir(token: Token, signal?: AbortSignal): Promise<YinelenenIslem[]> {
+  return apiGet('/yinelenen', { token, signal });
+}
+
+export function yinelenenEkle(token: Token, girdi: YinelenenIslemGirdisi): Promise<YinelenenIslem> {
+  return apiPost('/yinelenen', girdi, { token });
+}
+
+export function yinelenenleriUret(
+  token: Token,
+  ay: string,
+): Promise<{ ay: string; olusturulanIslemSayisi: number }> {
+  return apiPost(`/yinelenen/uret?ay=${ay}`, {}, { token });
+}
+
+export function yineleneniDurdur(token: Token, id: number): Promise<void> {
+  return apiDelete(`/yinelenen/${id}`, { token });
+}
+
+// --- Yönetim ---
+
+export function yonetimOzetiGetir(token: Token, signal?: AbortSignal): Promise<YonetimOzeti> {
+  return apiGet('/yonetim/ozet', { token, signal });
+}
+
+export function varsayilanKategorileriGetir(
+  token: Token,
+  signal?: AbortSignal,
+): Promise<Kategori[]> {
+  return apiGet('/yonetim/kategoriler', { token, signal });
+}
+
+export function varsayilanKategoriEkle(token: Token, girdi: KategoriGirdisi): Promise<Kategori> {
+  return apiPost('/yonetim/kategoriler', girdi, { token });
+}
+
+export function varsayilanKategoriGuncelle(
+  token: Token,
+  id: number,
+  girdi: KategoriGirdisi,
+): Promise<Kategori> {
+  return apiPut(`/yonetim/kategoriler/${id}`, girdi, { token });
+}

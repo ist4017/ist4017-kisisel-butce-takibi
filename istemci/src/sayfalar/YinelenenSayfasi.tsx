@@ -1,76 +1,272 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { hesaplariGetir, kategorileriGetir, yinelenenEkle, yinelenenleriGetir, yinelenenleriUret, yineleneniDurdur } from '../api/butce.ts';
-import type { Hesap, Kategori, YinelenenIslem } from '../tipler.ts';
+import { useState, type FormEvent } from 'react';
+import { Link } from 'react-router';
+import {
+  hesaplariGetir,
+  kategorileriGetir,
+  yinelenenEkle,
+  yineleneniDurdur,
+  yinelenenleriGetir,
+  yinelenenleriUret,
+} from '../api/butce.ts';
+import { HataMesaji } from '../bilesenler/HataMesaji.tsx';
+import { Yukleniyor } from '../bilesenler/Yukleniyor.tsx';
 import { useOturum } from '../hooks/useOturum.ts';
-import { apiMesaji, tlBicimle, tlMetnindenKurusa } from '../yardimci.ts';
-
-function thisMonth() { const now = new Date(); return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`; }
+import { useVeri } from '../hooks/useVeri.ts';
+import type { Hesap, Kategori, YinelenenIslem } from '../tipler.ts';
+import { buAy, hataMesaji, kurusaCevir, tlBicimle, TUTAR_HATASI } from '../yardimci.ts';
 
 export function YinelenenSayfasi() {
   const { token } = useOturum();
-  const [items, setItems] = useState<YinelenenIslem[]>([]);
-  const [accounts, setAccounts] = useState<Hesap[]>([]);
-  const [categories, setCategories] = useState<Kategori[]>([]);
-  const [accountId, setAccountId] = useState('');
-  const [categoryId, setCategoryId] = useState('');
-  const [amount, setAmount] = useState('');
-  const [day, setDay] = useState('1');
-  const [startMonth, setStartMonth] = useState(thisMonth());
-  const [description, setDescription] = useState('');
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [generating, setGenerating] = useState(false);
-  const expenses = categories.filter(item => item.tur === 'gider');
+  const [hata, setHata] = useState<string | null>(null);
+  const [bilgi, setBilgi] = useState<string | null>(null);
+  const [yenilemeSayaci, setYenilemeSayaci] = useState(0);
 
-  async function load() {
-    if (!token) return;
-    setLoading(true); setError('');
+  const durum = useVeri(
+    (signal) =>
+      Promise.all([
+        yinelenenleriGetir(token, signal),
+        hesaplariGetir(token, signal),
+        kategorileriGetir(token, signal),
+      ]),
+    [token, yenilemeSayaci],
+  );
+
+  async function buAyiUret() {
+    setHata(null);
+    setBilgi(null);
     try {
-      const [rows, accountRows, categoryRows] = await Promise.all([yinelenenleriGetir(token), hesaplariGetir(token), kategorileriGetir(token)]);
-      setItems(rows); setAccounts(accountRows); setCategories(categoryRows);
-      if (!accountId && accountRows[0]) setAccountId(String(accountRows[0].id));
-      if (!categoryId && categoryRows.find(row => row.tur === 'gider')) setCategoryId(String(categoryRows.find(row => row.tur === 'gider')!.id));
-    } catch (err) { setError(apiMesaji(err)); }
-    finally { setLoading(false); }
+      const sonuc = await yinelenenleriUret(token, buAy());
+      setBilgi(`${sonuc.ay} için ${sonuc.olusturulanIslemSayisi} işlem oluşturuldu.`);
+    } catch (e) {
+      setHata(hataMesaji(e));
+    }
   }
-  useEffect(() => { void load(); }, [token]);
 
-  async function submit(event: FormEvent) {
-    event.preventDefault(); if (!token) return;
-    setSaving(true); setError(''); setNotice('');
+  async function durdur(plan: YinelenenIslem) {
+    const onay = window.confirm(
+      `${plan.kategoriAdi} planı durdurulsun mu? Geçmiş işlemler korunur.`,
+    );
+    if (!onay) return;
+    setHata(null);
     try {
-      await yinelenenEkle(token, { hesapId: Number(accountId), kategoriId: Number(categoryId), tutarKurus: tlMetnindenKurusa(amount), aciklama: description.trim(), gun: Number(day), baslangicAyi: startMonth });
-      setAmount(''); setDescription(''); setNotice('Aylık gider planı eklendi.'); await load();
-    } catch (err) { setError(apiMesaji(err)); }
-    finally { setSaving(false); }
-  }
-  async function generate() {
-    if (!token || generating) return;
-    setGenerating(true); setError(''); setNotice('');
-    try { const result = await yinelenenleriUret(token, thisMonth()); setNotice(`${result.ay} için ${result.olusturulanIslemSayisi} işlem oluşturuldu.`); }
-    catch (err) { setError(apiMesaji(err)); }
-    finally { setGenerating(false); }
-  }
-  async function stop(item: YinelenenIslem) {
-    if (!token || !window.confirm(`${item.kategoriAdi} planı durdurulsun mu? Geçmiş işlemler korunur.`)) return;
-    try { await yineleneniDurdur(token, item.id); setNotice('Tekrarlama planı durduruldu.'); await load(); }
-    catch (err) { setError(apiMesaji(err)); }
+      await yineleneniDurdur(token, plan.id);
+      setBilgi('Tekrarlama planı durduruldu.');
+      setYenilemeSayaci((onceki) => onceki + 1);
+    } catch (e) {
+      setHata(hataMesaji(e));
+    }
   }
 
-  return <div className="page-wrap">
-    <div className="page-heading"><div><span className="eyebrow">OTOMATİK PLANLAMA</span><h1>Tekrarlayan giderler</h1><p>Kira ve abonelik gibi aylık ödemeleri bir kez tanımla.</p></div><button className="button button-dark" disabled={generating} onClick={generate}>{generating ? 'Oluşturuluyor…' : 'Bu ayın işlemlerini oluştur'}</button></div>
-    {notice && <div className="notice notice-success" role="status">{notice}</div>}{error && <div className="notice notice-error" role="alert">{error}</div>}
-    <div className="account-layout"><section className="panel account-manager"><div className="panel-heading"><div><span className="eyebrow">AKTİF VE DURDURULAN</span><h2>Planların</h2></div></div>
-      {loading ? <div className="skeleton" /> : items.length === 0 ? <div className="empty-state compact"><h3>Henüz plan yok</h3><p>Sağdaki formdan aylık bir gider tanımla.</p></div> : <div className="managed-account-list">{items.map(item => <article className="managed-account" key={item.id}><span className="account-symbol symbol-1">↻</span><div className="managed-account-main"><b>{item.aciklama || item.kategoriAdi}</b><small>{item.kategoriAdi} · her ayın {item.gun}. günü · {item.hesapAdi}</small><span className="balance">{tlBicimle(item.tutarKurus)} <small>başlangıç {item.baslangicAyi}</small></span></div>{item.aktif ? <button className="link-danger" onClick={() => stop(item)}>Durdur</button> : <span className="soft-chip">Durduruldu</span>}</article>)}</div>}
-    </section><section className="panel form-panel"><div className="panel-heading"><div><span className="eyebrow">YENİ PLAN</span><h2>Aylık gider ekle</h2></div></div>
-      <form className="stack-form" onSubmit={submit}><label>Hesap<select required value={accountId} onChange={event => setAccountId(event.target.value)}>{accounts.map(row => <option key={row.id} value={row.id}>{row.ad}</option>)}</select></label>
-      <label>Gider kategorisi<select required value={categoryId} onChange={event => setCategoryId(event.target.value)}>{expenses.map((row: Kategori) => <option key={row.id} value={row.id}>{row.ad}</option>)}</select></label>
-      <label>Tutar<div className="money-input"><input required inputMode="decimal" placeholder="0,00" value={amount} onChange={event => setAmount(event.target.value)} /><span>TRY</span></div></label>
-      <div className="form-two-col"><label>Ayın günü<input type="number" required min="1" max="31" value={day} onChange={event => setDay(event.target.value)} /><small>Kısa aylarda ayın son gününe alınır.</small></label><label>İlk ay<input type="month" required value={startMonth} onChange={event => setStartMonth(event.target.value)} /></label></div>
-      <label>Açıklama<input maxLength={240} placeholder="Örn. Ev kirası" value={description} onChange={event => setDescription(event.target.value)} /></label>
-      <button className="button button-dark" disabled={saving || accounts.length === 0 || expenses.length === 0}>{saving ? 'Kaydediliyor…' : 'Planı kaydet'}</button></form>
-    </section></div>
-  </div>;
+  function planEklendi() {
+    setBilgi('Aylık gider planı eklendi.');
+    setYenilemeSayaci((onceki) => onceki + 1);
+  }
+
+  return (
+    <div>
+      <div className="page-heading">
+        <div>
+          <h1>Tekrarlayan giderler</h1>
+          <p>Kira ve abonelikleri bir kez yaz, her ay işlemi kendiliğinden oluşsun.</p>
+        </div>
+        <button type="button" className="button button-dark" onClick={buAyiUret}>
+          Bu ayı şimdi oluştur
+        </button>
+      </div>
+      {bilgi && (
+        <div className="notice notice-success" role="status">
+          {bilgi}
+        </div>
+      )}
+      {hata && <HataMesaji mesaj={hata} />}
+      {durum.tur === 'yukleniyor' && <Yukleniyor />}
+      {durum.tur === 'hata' && <HataMesaji mesaj={durum.mesaj} />}
+      {durum.tur === 'basarili' && (
+        <div className="account-layout">
+          <PlanListesi planlar={durum.veri[0]} durdur={durdur} />
+          <PlanFormu
+            hesaplar={durum.veri[1]}
+            giderKategorileri={durum.veri[2].filter((kategori) => kategori.tur === 'gider')}
+            eklendi={planEklendi}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface PlanListesiProps {
+  planlar: YinelenenIslem[];
+  durdur: (plan: YinelenenIslem) => void;
+}
+
+function PlanListesi({ planlar, durdur }: PlanListesiProps) {
+  return (
+    <section className="panel">
+      <div className="panel-heading">
+        <h2>Planlar</h2>
+      </div>
+      {planlar.length === 0 ? (
+        <div className="empty-state compact">
+          <h3>Henüz plan yok</h3>
+          <p>Kiran ya da telefon faturan iyi bir başlangıç.</p>
+        </div>
+      ) : (
+        <div>
+          {planlar.map((plan) => (
+            <article className="managed-account" key={plan.id}>
+              <span className="day-mark">{plan.gun}</span>
+              <div className="managed-account-main">
+                <b>{plan.aciklama || plan.kategoriAdi}</b>
+                <small>
+                  {plan.kategoriAdi}, her ayın {plan.gun}. günü, {plan.hesapAdi}
+                </small>
+                <span className="balance">
+                  {tlBicimle(plan.tutarKurus)} <small>başlangıç {plan.baslangicAyi}</small>
+                </span>
+              </div>
+              {plan.aktif ? (
+                <button type="button" className="link-danger" onClick={() => durdur(plan)}>
+                  Durdur
+                </button>
+              ) : (
+                <span className="soft-chip">Durduruldu</span>
+              )}
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+interface PlanFormuProps {
+  hesaplar: Hesap[];
+  giderKategorileri: Kategori[];
+  eklendi: () => void;
+}
+
+function PlanFormu({ hesaplar, giderKategorileri, eklendi }: PlanFormuProps) {
+  const { token } = useOturum();
+  const [hesapId, setHesapId] = useState(hesaplar[0]?.id);
+  const [kategoriId, setKategoriId] = useState(giderKategorileri[0]?.id);
+  const [tutar, setTutar] = useState('');
+  const [gun, setGun] = useState('1');
+  const [baslangicAyi, setBaslangicAyi] = useState(buAy());
+  const [aciklama, setAciklama] = useState('');
+  const [hata, setHata] = useState<string | null>(null);
+  const [gonderiliyor, setGonderiliyor] = useState(false);
+
+  async function submitEt(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const tutarKurus = kurusaCevir(tutar);
+    if (!tutarKurus) {
+      setHata(TUTAR_HATASI);
+      return;
+    }
+    setHata(null);
+    setGonderiliyor(true);
+    try {
+      await yinelenenEkle(token, {
+        hesapId,
+        kategoriId,
+        tutarKurus,
+        aciklama: aciklama.trim(),
+        gun: Number(gun),
+        baslangicAyi,
+      });
+      eklendi();
+    } catch (e) {
+      setHata(hataMesaji(e));
+      setGonderiliyor(false);
+    }
+  }
+
+  return (
+    <section className="panel">
+      <div className="panel-heading">
+        <h2>Yeni plan</h2>
+      </div>
+      {hesaplar.length === 0 ? (
+        <div className="empty-state compact">
+          <p>Plan eklemek için önce bir hesap gerekir.</p>
+          <Link to="/hesaplar" className="text-link">
+            Hesap aç
+          </Link>
+        </div>
+      ) : (
+        <form className="stack-form" onSubmit={submitEt}>
+          <label>
+            Hesap
+            <select value={hesapId} onChange={(e) => setHesapId(Number(e.target.value))}>
+              {hesaplar.map((hesap) => (
+                <option key={hesap.id} value={hesap.id}>
+                  {hesap.ad}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Gider kategorisi
+            <select value={kategoriId} onChange={(e) => setKategoriId(Number(e.target.value))}>
+              {giderKategorileri.map((kategori) => (
+                <option key={kategori.id} value={kategori.id}>
+                  {kategori.ad}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Tutar
+            <div className="money-input">
+              <input
+                required
+                inputMode="decimal"
+                placeholder="0,00"
+                value={tutar}
+                onChange={(e) => setTutar(e.target.value)}
+              />
+              <span>TRY</span>
+            </div>
+          </label>
+          <div className="form-two-col">
+            <label>
+              Ayın günü
+              <input
+                type="number"
+                required
+                min="1"
+                max="31"
+                value={gun}
+                onChange={(e) => setGun(e.target.value)}
+              />
+              <small>Kısa aylarda ayın son gününe alınır.</small>
+            </label>
+            <label>
+              İlk ay
+              <input
+                type="month"
+                required
+                value={baslangicAyi}
+                onChange={(e) => setBaslangicAyi(e.target.value)}
+              />
+            </label>
+          </div>
+          <label>
+            Açıklama
+            <input
+              maxLength={240}
+              placeholder="Örn. Ev kirası"
+              value={aciklama}
+              onChange={(e) => setAciklama(e.target.value)}
+            />
+          </label>
+          {hata && <HataMesaji mesaj={hata} />}
+          <button className="button button-dark" disabled={gonderiliyor}>
+            {gonderiliyor ? 'Kaydediliyor…' : 'Planı kaydet'}
+          </button>
+        </form>
+      )}
+    </section>
+  );
 }

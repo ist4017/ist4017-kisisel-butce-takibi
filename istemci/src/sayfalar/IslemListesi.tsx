@@ -1,88 +1,310 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRef, useState, type ChangeEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { apiDelete } from '../api/istemci.ts';
-import { hesaplariGetir, islemleriGetir, kategorileriGetir } from '../api/butce.ts';
-import type { Hesap, Islem, IslemTuru, Kategori } from '../tipler.ts';
+import {
+  csvIndir,
+  csvYukle,
+  hesaplariGetir,
+  islemleriGetir,
+  islemSil,
+  kategorileriGetir,
+} from '../api/butce.ts';
+import { HataMesaji } from '../bilesenler/HataMesaji.tsx';
+import { Yukleniyor } from '../bilesenler/Yukleniyor.tsx';
 import { useOturum } from '../hooks/useOturum.ts';
-import { apiMesaji, tarihTR, tlBicimle } from '../yardimci.ts';
-import { handleUnauthorizedResponse, TABAN_URL } from '../api/istemci.ts';
+import { useVeri } from '../hooks/useVeri.ts';
+import type { Islem } from '../tipler.ts';
+import { hataMesaji, tarihBicimle, tlBicimle } from '../yardimci.ts';
+
+const SAYFA_BOYUTU = 12;
 
 export function IslemListesi() {
   const { token } = useOturum();
-  const [params, setParams] = useSearchParams();
-  const [rows, setRows] = useState<Islem[]>([]);
-  const [accounts, setAccounts] = useState<Hesap[]>([]);
-  const [categories, setCategories] = useState<Kategori[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [csvNotice, setCsvNotice] = useState('');
-  const fileInput = useRef<HTMLInputElement>(null);
-  const page = Number(params.get('sayfa') || 1);
-  const size = 12;
-  const load = useCallback(() => {
-    if (!token) return;
-    setLoading(true); setError('');
-    Promise.all([islemleriGetir(token, { baslangic: params.get('baslangic') || undefined,
-      bitis: params.get('bitis') || undefined, hesapId: params.has('hesapId') ? Number(params.get('hesapId')) : undefined,
-      kategoriId: params.has('kategoriId') ? Number(params.get('kategoriId')) : undefined,
-      tur: (params.get('tur') || undefined) as IslemTuru | undefined, sayfa: page, boyut: size }),
-      hesaplariGetir(token), kategorileriGetir(token)])
-      .then(([items, accountRows, categoryRows]) => { setRows(items); setAccounts(accountRows); setCategories(categoryRows); })
-      .catch(err => setError(apiMesaji(err)))
-      .finally(() => setLoading(false));
-  }, [token, params, page]);
-  useEffect(() => { load(); }, [load]);
+  // Süzgeçler ve sayfa numarası adreste durur; yenileyince ya da geri gelince kaybolmaz.
+  const [parametreler, setParametreler] = useSearchParams();
+  const [hata, setHata] = useState<string | null>(null);
+  const [bilgi, setBilgi] = useState<string | null>(null);
+  const [yenilemeSayaci, setYenilemeSayaci] = useState(0);
+  const dosyaSecici = useRef<HTMLInputElement>(null);
 
-  function update(key: string, value: string) {
-    const next = new URLSearchParams(params);
-    if (value) next.set(key, value); else next.delete(key);
-    next.delete('sayfa'); setParams(next);
+  const sayfa = Number(parametreler.get('sayfa')) || 1;
+  const sorgu = new URLSearchParams(parametreler);
+  sorgu.set('boyut', String(SAYFA_BOYUTU));
+
+  const secenekler = useVeri(
+    (signal) => Promise.all([hesaplariGetir(token, signal), kategorileriGetir(token, signal)]),
+    [token],
+  );
+  const [hesaplar, kategoriler] = secenekler.tur === 'basarili' ? secenekler.veri : [[], []];
+
+  const durum = useVeri(
+    (signal) => islemleriGetir(token, sorgu, signal),
+    [token, sorgu.toString(), yenilemeSayaci],
+  );
+
+  function suzgecDegistir(ad: string, deger: string) {
+    const yeni = new URLSearchParams(parametreler);
+    if (deger) {
+      yeni.set(ad, deger);
+    } else {
+      yeni.delete(ad);
+    }
+    yeni.delete('sayfa'); // süzgeç değişince ilk sayfaya dönülür
+    setParametreler(yeni);
   }
-  async function remove(item: Islem) {
-    if (!token || !window.confirm(`${item.kategoriAdi} işlemi silinsin mi?`)) return;
-    try { await apiDelete(`/islemler/${item.id}`, { token }); load(); }
-    catch (err) { setError(apiMesaji(err)); }
+
+  function sayfayaGit(yeniSayfa: number) {
+    const yeni = new URLSearchParams(parametreler);
+    yeni.set('sayfa', String(yeniSayfa));
+    setParametreler(yeni);
   }
-  async function exportCsv() {
-    if (!token) return;
+
+  async function sil(islem: Islem) {
+    if (!window.confirm(`${islem.kategoriAdi} işlemi silinsin mi?`)) return;
+    setHata(null);
     try {
-      const response = await fetch(`${TABAN_URL}/islemler/csv/disari-aktar`, { headers: { Authorization: `Bearer ${token}` } });
-      handleUnauthorizedResponse(response, true);
-      if (!response.ok) throw new Error('CSV dışa aktarılamadı. Oturumunu kontrol et.');
-      const url = URL.createObjectURL(await response.blob());
-      const anchor = document.createElement('a'); anchor.href = url; anchor.download = 'butce-islemleri.csv'; anchor.click();
-      URL.revokeObjectURL(url); setCsvNotice('CSV dosyası indirildi.');
-    } catch (err) { setError(err instanceof Error ? err.message : 'CSV dışa aktarılamadı.'); }
+      await islemSil(token, islem.id);
+      setYenilemeSayaci((onceki) => onceki + 1);
+    } catch (e) {
+      setHata(hataMesaji(e));
+    }
   }
-  async function importCsv(file?: File) {
-    if (!token || !file) return;
-    const form = new FormData(); form.append('file', file);
+
+  async function disaAktar() {
+    setHata(null);
     try {
-      const response = await fetch(`${TABAN_URL}/islemler/csv/ice-aktar`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form });
-      handleUnauthorizedResponse(response, true);
-      const result = await response.json();
-      if (!response.ok) throw new Error(Array.isArray(result.detail) ? result.detail.join(' · ') : result.detail || 'CSV içe aktarılamadı.');
-      setCsvNotice(`${result.aktarilanIslemSayisi} işlem içe aktarıldı.`); load();
-    } catch (err) { setError(err instanceof Error ? err.message : 'CSV içe aktarılamadı.'); }
-    finally { if (fileInput.current) fileInput.current.value = ''; }
+      // İstek token başlığı gerektirdiği için düz bir <a href> yetmez.
+      const adres = URL.createObjectURL(await csvIndir(token));
+      const baglanti = document.createElement('a');
+      baglanti.href = adres;
+      baglanti.download = 'butce-islemleri.csv';
+      baglanti.click();
+      URL.revokeObjectURL(adres);
+    } catch (e) {
+      setHata(hataMesaji(e));
+    }
   }
-  return <div className="page-wrap">
-    <div className="page-heading"><div><span className="eyebrow">GELİR VE GİDERLER</span><h1>İşlemler</h1><p>Hareketlerini filtrele, düzenle ve kontrol et.</p></div><div className="row-actions"><input ref={fileInput} type="file" accept=".csv,text/csv" hidden onChange={event => importCsv(event.target.files?.[0])} /><button className="button button-outline" onClick={() => fileInput.current?.click()}>CSV içe aktar</button><button className="button button-outline" onClick={exportCsv}>CSV indir</button><Link to="/islemler/yeni" className="button button-dark">＋ İşlem ekle</Link></div></div>
-    {csvNotice && <div className="notice notice-success">{csvNotice}</div>}
-    <section className="panel filter-panel"><div className="filter-grid">
-      <label>Başlangıç<input type="date" value={params.get('baslangic') || ''} onChange={e => update('baslangic', e.target.value)} /></label>
-      <label>Bitiş<input type="date" value={params.get('bitis') || ''} onChange={e => update('bitis', e.target.value)} /></label>
-      <label>Hesap<select value={params.get('hesapId') || ''} onChange={e => update('hesapId', e.target.value)}><option value="">Tüm hesaplar</option>{accounts.map(row => <option value={row.id} key={row.id}>{row.ad}</option>)}</select></label>
-      <label>Kategori<select value={params.get('kategoriId') || ''} onChange={e => update('kategoriId', e.target.value)}><option value="">Tüm kategoriler</option>{categories.map(row => <option value={row.id} key={row.id}>{row.ad}</option>)}</select></label>
-      <label>Tür<select value={params.get('tur') || ''} onChange={e => update('tur', e.target.value)}><option value="">Gelir ve gider</option><option value="gelir">Gelir</option><option value="gider">Gider</option></select></label>
-      <button className="button button-quiet clear-filters" onClick={() => setParams({})}>Filtreleri temizle</button>
-    </div></section>
-    {error && <div className="notice notice-error" role="alert">{error}</div>}
-    <section className="panel transaction-panel"><div className="panel-heading"><div><span className="eyebrow">HESAP HAREKETLERİ</span><h2>İşlem geçmişi</h2></div><span className="subtle">Sayfa {page}</span></div>
-      {loading ? <div className="skeleton" /> : rows.length === 0 ? <div className="empty-state"><span className="empty-illustration">↕</span><h3>Bu filtrelerde işlem bulunamadı</h3><p>Filtreleri değiştir veya yeni bir gelir/gider kaydı ekle.</p></div> : <>
-        <div className="table-wrap"><table><thead><tr><th>Tarih</th><th>İşlem</th><th>Hesap</th><th>Tutar</th><th></th></tr></thead><tbody>{rows.map(row => <tr key={row.id}><td>{tarihTR(row.tarih)}</td><td><span className={`type-dot ${row.tur}`} /><span className="transaction-title">{row.aciklama || row.kategoriAdi}<small>{row.kategoriAdi}</small></span></td><td>{row.hesapAdi}</td><td className={`amount ${row.tur}`}>{row.tur === 'gelir' ? '+' : '−'}{tlBicimle(row.tutarKurus)}</td><td className="row-actions"><Link to={`/islemler/${row.id}`} className="text-link">Düzenle</Link><button className="link-danger" onClick={() => remove(row)}>Sil</button></td></tr>)}</tbody></table></div>
-        <div className="pagination"><span>Gösterilen {rows.length} işlem</span><div><button className="button button-outline" disabled={page <= 1} onClick={() => update('sayfa', String(page - 1))}>← Önceki</button><button className="button button-outline" disabled={rows.length < size} onClick={() => update('sayfa', String(page + 1))}>Sonraki →</button></div></div>
-      </>}
-    </section>
-  </div>;
+
+  async function iceAktar(e: ChangeEvent<HTMLInputElement>) {
+    const girdi = e.target;
+    const dosya = girdi.files?.[0];
+    if (!dosya) return;
+    setHata(null);
+    setBilgi(null);
+    try {
+      const adet = await csvYukle(token, dosya);
+      setBilgi(`${adet} işlem içe aktarıldı.`);
+      setYenilemeSayaci((onceki) => onceki + 1);
+    } catch (e) {
+      setHata(hataMesaji(e));
+    } finally {
+      girdi.value = ''; // aynı dosya yeniden seçilebilsin
+    }
+  }
+
+  return (
+    <div>
+      <div className="page-heading">
+        <div>
+          <h1>İşlemler</h1>
+          <p>En yeni kayıt en üstte. Filtreler adreste durur, sayfayı yenileyince kaybolmaz.</p>
+        </div>
+        <div className="row-actions">
+          {/* Ham dosya alanı gizlidir; düğme onu ref üzerinden açar. */}
+          <input ref={dosyaSecici} type="file" accept=".csv,text/csv" hidden onChange={iceAktar} />
+          <button
+            type="button"
+            className="button button-outline"
+            onClick={() => dosyaSecici.current?.click()}
+          >
+            CSV içe aktar
+          </button>
+          <button type="button" className="button button-outline" onClick={disaAktar}>
+            CSV indir
+          </button>
+          <Link to="/islemler/yeni" className="button button-dark">
+            İşlem ekle
+          </Link>
+        </div>
+      </div>
+      {bilgi && (
+        <div className="notice notice-success" role="status">
+          {bilgi}
+        </div>
+      )}
+      {hata && <HataMesaji mesaj={hata} />}
+
+      <section className="panel filter-panel">
+        <div className="filter-grid">
+          <label>
+            Başlangıç
+            <input
+              type="date"
+              value={parametreler.get('baslangic') ?? ''}
+              onChange={(e) => suzgecDegistir('baslangic', e.target.value)}
+            />
+          </label>
+          <label>
+            Bitiş
+            <input
+              type="date"
+              value={parametreler.get('bitis') ?? ''}
+              onChange={(e) => suzgecDegistir('bitis', e.target.value)}
+            />
+          </label>
+          <label>
+            Hesap
+            <select
+              value={parametreler.get('hesapId') ?? ''}
+              onChange={(e) => suzgecDegistir('hesapId', e.target.value)}
+            >
+              <option value="">Tüm hesaplar</option>
+              {hesaplar.map((hesap) => (
+                <option key={hesap.id} value={hesap.id}>
+                  {hesap.ad}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Kategori
+            <select
+              value={parametreler.get('kategoriId') ?? ''}
+              onChange={(e) => suzgecDegistir('kategoriId', e.target.value)}
+            >
+              <option value="">Tüm kategoriler</option>
+              {kategoriler.map((kategori) => (
+                <option key={kategori.id} value={kategori.id}>
+                  {kategori.ad}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Tür
+            <select
+              value={parametreler.get('tur') ?? ''}
+              onChange={(e) => suzgecDegistir('tur', e.target.value)}
+            >
+              <option value="">Gelir ve gider</option>
+              <option value="gelir">Gelir</option>
+              <option value="gider">Gider</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            className="button button-quiet clear-filters"
+            onClick={() => setParametreler({})}
+          >
+            Filtreleri temizle
+          </button>
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel-heading">
+          <h2>Kayıtlar</h2>
+        </div>
+        {durum.tur === 'yukleniyor' && <Yukleniyor />}
+        {durum.tur === 'hata' && <HataMesaji mesaj={durum.mesaj} />}
+        {durum.tur === 'basarili' && (
+          <>
+            {durum.veri.islemler.length === 0 ? (
+              <div className="empty-state">
+                <h3>İşlem bulunamadı</h3>
+                <p>Filtreleri gevşet ya da yeni bir işlem ekle.</p>
+              </div>
+            ) : (
+              <IslemTablosu islemler={durum.veri.islemler} sil={sil} />
+            )}
+            <Sayfalama sayfa={sayfa} toplam={durum.veri.toplam} sayfayaGit={sayfayaGit} />
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
+
+interface IslemTablosuProps {
+  islemler: Islem[];
+  sil: (islem: Islem) => void;
+}
+
+function IslemTablosu({ islemler, sil }: IslemTablosuProps) {
+  return (
+    <div className="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Tarih</th>
+            <th>İşlem</th>
+            <th>Hesap</th>
+            <th>Tutar</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {islemler.map((islem) => (
+            <tr key={islem.id}>
+              <td>{tarihBicimle(islem.tarih)}</td>
+              <td>
+                <span className={`type-dot ${islem.tur}`} />
+                <span className="transaction-title">
+                  {islem.aciklama || islem.kategoriAdi}
+                  <small>{islem.kategoriAdi}</small>
+                </span>
+              </td>
+              <td>{islem.hesapAdi}</td>
+              <td className={`amount ${islem.tur}`}>
+                {islem.tur === 'gelir' ? '+' : '−'}
+                {tlBicimle(islem.tutarKurus)}
+              </td>
+              <td className="table-actions">
+                <Link to={`/islemler/${islem.id}`} className="text-link">
+                  Düzenle
+                </Link>
+                <button type="button" className="link-danger" onClick={() => sil(islem)}>
+                  Sil
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+interface SayfalamaProps {
+  sayfa: number;
+  toplam: number;
+  sayfayaGit: (sayfa: number) => void;
+}
+
+function Sayfalama({ sayfa, toplam, sayfayaGit }: SayfalamaProps) {
+  const sayfaSayisi = Math.max(1, Math.ceil(toplam / SAYFA_BOYUTU));
+  return (
+    <div className="pagination">
+      <span>
+        Toplam {toplam} işlem · Sayfa {sayfa} / {sayfaSayisi}
+      </span>
+      <div>
+        <button
+          type="button"
+          className="button button-outline"
+          disabled={sayfa <= 1}
+          onClick={() => sayfayaGit(sayfa - 1)}
+        >
+          Önceki
+        </button>
+        <button
+          type="button"
+          className="button button-outline"
+          disabled={sayfa >= sayfaSayisi}
+          onClick={() => sayfayaGit(sayfa + 1)}
+        >
+          Sonraki
+        </button>
+      </div>
+    </div>
+  );
 }

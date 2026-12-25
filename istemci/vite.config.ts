@@ -1,4 +1,3 @@
-// BEGIN vite_react_eklentisi
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
@@ -6,4 +5,3 @@ import { defineConfig } from 'vite';
 export default defineConfig({
   plugins: [react()],
 });
-// END vite_react_eklentisi

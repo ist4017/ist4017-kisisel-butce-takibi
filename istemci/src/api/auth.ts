@@ -1,28 +1,21 @@
 import type { Kullanici } from '../tipler.ts';
-import { ApiHatasi, apiDelete, apiPost, TABAN_URL } from './istemci.ts';
+import { apiDelete, apiPost, istekGonder } from './istemci.ts';
 
-export interface TokenCevabi { accessToken: string; tokenType: string }
-
-export async function girisYap(kullaniciAdi: string, sifre: string): Promise<TokenCevabi> {
-  const body = new URLSearchParams({ username: kullaniciAdi, password: sifre });
-  const response = await fetch(`${TABAN_URL}/auth/token`, {
+// OAuth2 standardı gereği gövde JSON değil form-encoded'dır (URLSearchParams).
+export async function girisYap(kullaniciAdi: string, sifre: string): Promise<string> {
+  const cevap = await istekGonder('/auth/token', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body,
+    body: new URLSearchParams({ username: kullaniciAdi, password: sifre }),
   });
-  if (!response.ok) {
-    const detail = await response.json().catch(() => null);
-    throw new ApiHatasi(response.status, detail);
-  }
-  const data = await response.json() as { access_token: string; token_type: string };
-  return { accessToken: data.access_token, tokenType: data.token_type };
+  const veri = (await cevap.json()) as { access_token: string };
+  return veri.access_token;
 }
 
-export function kayitOl(girdi: { kullaniciAdi: string; sifre: string }): Promise<Kullanici> {
-  return apiPost<typeof girdi, Kullanici>('/auth/kayit', girdi);
+export function kayitOl(kullaniciAdi: string, sifre: string): Promise<Kullanici> {
+  return apiPost('/auth/kayit', { kullaniciAdi, sifre });
 }
 
-// Oturumdaki kullanıcının hesabını ve tüm kişisel kayıtlarını siler.
-export function hesabimiSil(token: string): Promise<void> {
+// Oturumdaki kullanıcının hesabını ve bütün kişisel kayıtlarını siler.
+export function hesabimiSil(token: string | null): Promise<void> {
   return apiDelete('/auth/ben', { token });
 }
