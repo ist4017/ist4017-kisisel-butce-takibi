@@ -1,0 +1,57 @@
+# Çalıştırma: SECRET_KEY ayarlandıktan sonra `docker compose up --build`
+# Uygulama http://localhost:5173 adresinde açılır.
+
+services:
+  # Tabloları ve demo hesaplarını oluşturup kapanır; tekrar çalışması kaydı çoğaltmaz.
+  tohum:
+    build: ./sunucu
+    command: ["python", "-m", "app.tohum"]
+    environment:
+      SECRET_KEY: ${SECRET_KEY:?Önce SECRET_KEY ortam değişkenini ayarlayın}
+      DATABASE_URL: sqlite:////uygulama/veri/butce.db
+    volumes:
+      - veri:/uygulama/veri
+
+  # Port yayınlanmaz: sunucuya dışarıdan yalnız nginx (/api/) üzerinden ulaşılır.
+  sunucu:
+    build: ./sunucu
+    environment:
+      SECRET_KEY: ${SECRET_KEY:?Önce SECRET_KEY ortam değişkenini ayarlayın}
+      DATABASE_URL: sqlite:////uygulama/veri/butce.db
+      # uvicorn, nginx'in X-Forwarded-For başlığına güvenir; hız sınırı nginx'in
+      # değil gerçek istemcinin IP adresini sayar.
+      FORWARDED_ALLOW_IPS: "*"
+    volumes:
+      - veri:/uygulama/veri
+    depends_on:
+      tohum:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/saglik')"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # Yinelenen işlemleri üretir; aynı imajı farklı bir komutla çalıştırır.
+  worker:
+    build: ./sunucu
+    command: ["python", "-m", "app.worker"]
+    environment:
+      SECRET_KEY: ${SECRET_KEY:?Önce SECRET_KEY ortam değişkenini ayarlayın}
+      DATABASE_URL: sqlite:////uygulama/veri/butce.db
+    volumes:
+      - veri:/uygulama/veri
+    depends_on:
+      sunucu:
+        condition: service_healthy
+
+  istemci:
+    build: ./istemci
+    ports:
+      - "5173:80"
+    depends_on:
+      sunucu:
+        condition: service_healthy
+
+volumes:
+  veri:
